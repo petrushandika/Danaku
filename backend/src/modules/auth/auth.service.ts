@@ -202,7 +202,21 @@ export class AuthService {
 
     if (!user || !user.hashedRefreshToken) throw new UnauthorizedException('Access Denied');
 
-    const refreshTokenMatches = await bcrypt.compare(refreshToken, user.hashedRefreshToken);
+    try {
+      const payload = await this.jwtService.verifyAsync(refreshToken, {
+        secret:
+          this.configService.get<string>('JWT_REFRESH_SECRET') ||
+          this.configService.get<string>('JWT_SECRET'),
+      });
+      if (payload.sub !== user.id) throw new UnauthorizedException('Access Denied');
+    } catch {
+      throw new UnauthorizedException('Access Denied');
+    }
+
+    const tokenHash = Buffer.from(this.hashRefreshToken(refreshToken));
+    const storedHash = Buffer.from(user.hashedRefreshToken);
+    const refreshTokenMatches =
+      tokenHash.length === storedHash.length && crypto.timingSafeEqual(tokenHash, storedHash);
     if (!refreshTokenMatches) throw new UnauthorizedException('Access Denied');
 
     const tokens = await this.getTokens(user.id, user.email);
@@ -212,11 +226,15 @@ export class AuthService {
   }
 
   async updateRefreshToken(userId: string, refreshToken: string) {
-    const hash = await bcrypt.hash(refreshToken, 10);
+    const hash = this.hashRefreshToken(refreshToken);
     await this.prisma.user.update({
       where: { id: userId },
       data: { hashedRefreshToken: hash },
     });
+  }
+
+  private hashRefreshToken(refreshToken: string) {
+    return crypto.createHash('sha256').update(refreshToken).digest('hex');
   }
 
   async getTokens(userId: string, email: string) {
